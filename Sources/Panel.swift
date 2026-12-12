@@ -31,7 +31,7 @@ extension Session.Phase {
 
 struct Panel: View {
     @ObservedObject var session: Session
-    @State private var copied: Int?
+    @State private var copied: Route.ID?
     @State private var editing: Route?
     @State private var editingConnection = false
     private let ink = Color(red: 0.07, green: 0.34, blue: 0.82)
@@ -52,13 +52,13 @@ struct Panel: View {
                 VStack(spacing: 6) {
                     Text("SSH").font(.caption.weight(.semibold))
                     HStack(spacing: 3) {
-                        Circle().frame(width: 4, height: 4)
+                        Image(systemName: "chevron.left").font(.caption.bold())
                         Rectangle().frame(height: 1)
                         Image(systemName: online ? "lock.fill" : "lock.open").font(.callout)
                         Rectangle().frame(height: 1)
                         Image(systemName: "chevron.right").font(.caption.bold())
                     }
-                    Text("端口转发").font(.caption2)
+                    Text("双向转发").font(.caption2)
                 }.foregroundStyle(online ? Color.green : Color.secondary)
                 endpoint("MacO", "办公电脑")
             }
@@ -67,7 +67,7 @@ struct Panel: View {
                 Text("端口映射").font(.headline)
                 Spacer()
                 Button {
-                    editing = Route(name: "", remote: 0, local: 0)
+                    editing = Route(name: "", listener: 0, target: 0)
                 } label: {
                     Label("添加映射", systemImage: "plus")
                 }.buttonStyle(.borderless)
@@ -127,15 +127,15 @@ struct Panel: View {
 
     func row(_ route: Route) -> some View {
         let custom = session.extra.contains(route)
-        let live = session.confirmed.contains(route.remote) && session.active.contains { $0.spec == route.spec }
+        let live = session.confirmed.contains(route.id) && session.active.contains { $0.arguments == route.arguments }
         return HStack(spacing: 10) {
             Image(systemName: custom ? "arrow.left.arrow.right" : route == .mac ? "terminal" : "iphone")
                 .foregroundStyle(.blue).frame(width: 20)
             Text(route.name).font(.system(size: 13, weight: .semibold))
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).help(route.name)
-            Text("\(String(route.remote)) → \(String(route.local))")
-                .font(.system(size: 13, design: .monospaced))
-                .frame(width: 116, alignment: .leading)
+            Text("\(route.direction.source):\(String(route.listener)) → \(route.direction.destination):\(String(route.target))")
+                .font(.system(size: 12, design: .monospaced))
+                .frame(width: 174, alignment: .leading)
             Circle().fill(live ? Color.green : Color.secondary.opacity(0.4))
                 .frame(width: 6, height: 6).help(live ? "已建立转发" : "尚未建立转发")
             Button {
@@ -148,7 +148,7 @@ struct Panel: View {
             } label: {
                 Image(systemName: copied == route.id ? "checkmark" : "doc.on.doc")
                     .frame(width: 22, height: 26)
-            }.buttonStyle(.plain).help("复制 " + route.command)
+            }.buttonStyle(.plain).help("复制到 " + route.direction.source + " 使用  " + route.command)
             if custom {
                 Button { editing = route } label: {
                     Image(systemName: "pencil").frame(width: 22, height: 26)
@@ -187,6 +187,7 @@ private struct ConnectionEditor: View {
         let port = Int(portDraft.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         let validLogin = Tunnel.validLogin(name)
         let validPort = Tunnel.validPorts.contains(port)
+        let conflict = session.conflictsWithUU(port)
         VStack(alignment: .leading, spacing: 14) {
             Text("连接设置").font(.title3.bold())
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
@@ -203,6 +204,8 @@ private struct ConnectionEditor: View {
                 Text("请填写账户短名称，不含空格或 @，不能以 - 开头。").foregroundStyle(.red)
             } else if !validPort {
                 Text("端口必须是 1 到 65535 之间的整数。").foregroundStyle(.red)
+            } else if conflict {
+                Text("这个端口已用于 MacO 正向转发，请更换 UU 端口。").foregroundStyle(.red)
             } else {
                 Text("端口应与 MacO 上 UU 映射的本地端口一致。保存后下次连接生效。")
                     .foregroundStyle(.secondary)
@@ -237,7 +240,7 @@ private struct ConnectionEditor: View {
                 Button("保存") {
                     session.saveConnection(login: name, port: port)
                     dismiss()
-                }.keyboardShortcut(.defaultAction).disabled(!validLogin || !validPort)
+                }.keyboardShortcut(.defaultAction).disabled(!validLogin || !validPort || conflict)
             }
         }.padding(22).frame(width: 380)
     }

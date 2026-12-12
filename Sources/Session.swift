@@ -5,7 +5,7 @@ final class Session: ObservableObject {
     enum Phase { case idle, starting, online, stopping, failed }
     @Published private(set) var phase = Phase.idle
     @Published private(set) var message = ""
-    @Published private(set) var confirmed: Set<Int> = []
+    @Published private(set) var confirmed: Set<Route.ID> = []
 
     @Published private(set) var extra: [Route] = []
     @Published private(set) var activeTunnel: Tunnel?
@@ -22,7 +22,7 @@ final class Session: ObservableObject {
     var routes: [Route] { config.routes + extra }
     var pending: Bool {
         guard let activeTunnel else { return false }
-        return activeTunnel.login != login || activeTunnel.port != port || active.map(\.spec) != routes.map(\.spec)
+        return activeTunnel.login != login || activeTunnel.port != port || active.map(\.arguments) != routes.map(\.arguments)
     }
 
     var nextTunnel: Tunnel { Tunnel(port: port, login: login, routes: routes) }
@@ -46,9 +46,13 @@ final class Session: ObservableObject {
         }
     }
 
+    func conflictsWithUU(_ port: Int) -> Bool {
+        routes.contains { $0.direction == .forward && $0.listener == port }
+    }
+
     func saveConnection(login name: String, port newPort: Int) {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Tunnel.validLogin(value), Tunnel.validPorts.contains(newPort) else { return }
+        guard Tunnel.validLogin(value), Tunnel.validPorts.contains(newPort), !conflictsWithUU(newPort) else { return }
         login = value
         port = newPort
         if newPort == config.port {
@@ -66,7 +70,7 @@ final class Session: ObservableObject {
 
     @discardableResult
     func save(_ route: Route, replacing original: Route? = nil) -> Bool {
-        guard route.issue(in: routes, replacing: original) == nil else { return false }
+        guard route.issue(in: routes, replacing: original, uuPort: port) == nil else { return false }
         if let original {
             guard let index = extra.firstIndex(of: original) else { return false }
             extra[index] = route
@@ -96,6 +100,10 @@ final class Session: ObservableObject {
 
     func toggle() {
         if process != nil { stop(); return }
+        guard !conflictsWithUU(port) else {
+            set(.failed, "MacO 的 \(port) 端口与正向转发冲突。请调整 UU 本地端口或转发规则。")
+            return
+        }
         let ssh = Process()
         let output = Pipe()
         let config = nextTunnel

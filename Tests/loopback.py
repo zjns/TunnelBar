@@ -29,7 +29,7 @@ AuthorizedKeysFile {d}/client.pub
 AuthenticationMethods publickey
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-AllowTcpForwarding remote
+AllowTcpForwarding yes
 MaxSessions 0
 """)
     for s in sockets[:4]: s.close()

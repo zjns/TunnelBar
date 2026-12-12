@@ -27,14 +27,31 @@ if args[1] == "--test-passwords" {
     exit(0)
 }
 let ports = args.dropFirst(2).map { Int($0)! }
-let routes = [Route(name: "A", remote: ports[1], local: ports[4]),
-              Route(name: "B", remote: ports[2], local: ports[5])]
+let routes = [Route(name: "A", listener: ports[1], target: ports[4]),
+              Route(name: "B", listener: ports[2], target: ports[5])]
 let config = Tunnel(port: ports[0], login: NSUserName(), routes: routes)
 let options = ["-o","UserKnownHostsFile=\(args[1])/hosts","-o","IdentitiesOnly=yes","-o","BatchMode=yes","-i",args[1]+"/client"]
 let suite = "TunnelBarTests." + UUID().uuidString
 let store = UserDefaults(suiteName: suite)!
 defer { store.removePersistentDomain(forName: suite) }
+let legacy = try JSONDecoder().decode(Route.self, from: Data(#"{"name":"Existing","remote":18080,"local":8080}"#.utf8))
+require(legacy == Route(name: "Existing", listener: 18080, target: 8080), "legacy reverse mapping")
 let initial = Session(store: store)
+require(Route.forwardADB.id != Route.phone.id, "opposite port identities")
+require(Route.forwardADB.arguments == ["-L","127.0.0.1:15555:127.0.0.1:5037"], "forward ADB")
+require(Route.phone.arguments == ["-R","127.0.0.1:15555:127.0.0.1:5037"], "reverse ADB")
+require(Route.forwardADB.issue(in: [.phone]) == nil, "opposite listeners incorrectly conflict")
+require(initial.conflictsWithUU(15555), "reserved listener ignored")
+require(!initial.save(Route(name: "bad", listener: initial.port, target: 9999, direction: .forward)), "UU collision")
+var mixed = Tunnel()
+mixed.consume("debug1: Local forwarding listening on 127.0.0.1 port 15555.")
+require(mixed.ready.isEmpty, "local bind reported prematurely")
+mixed.consume("debug1: Entering interactive session.")
+require(mixed.ready == [Route.forwardADB.id], "local bind affected reverse status")
+mixed.consume("debug1: remote forward success for: listen 127.0.0.1:15555, connect 127.0.0.1:5037")
+require(mixed.ready.count == 2 && !mixed.connected, "missing SSH route")
+mixed.consume("debug1: remote forward success for: listen 127.0.0.1:10022, connect 127.0.0.1:22")
+require(mixed.connected, "mixed readiness")
 require(initial.port == 5555, "default UU port")
 for port in [1, 65535] {
     initial.saveConnection(login: NSUserName(), port: port)
@@ -49,10 +66,10 @@ for bad in [-1, 0, 65536] {
     session.saveConnection(login: "other-user", port: bad)
     require(session.login == NSUserName() && session.port == ports[0], "invalid port accepted")
 }
-let extra = Route(name: "Web", remote: ports[3], local: ports[6])
+let extra = Route(name: "Web", listener: ports[3], target: ports[6], direction: .forward)
 require(!session.save(routes[0]), "duplicate built-in port")
-require(!session.save(Route(name: "bad", remote: 65536, local: 1)), "invalid listener")
-require(!session.save(Route(name: "bad", remote: ports[3], local: 0)), "invalid target")
+require(!session.save(Route(name: "bad", listener: 65536, target: 1)), "invalid listener")
+require(!session.save(Route(name: "bad", listener: ports[3], target: 0)), "invalid target")
 func waitFor(_ session: Session, _ phase: Session.Phase) {
     let limit = Date().addingTimeInterval(6)
     while session.phase != phase && session.phase != .failed && Date() < limit {
@@ -83,7 +100,7 @@ require(!session.pending && Session(store: store).login == NSUserName(), "defaul
 require(Session(config: Tunnel(login: "another-user"), store: store).login == "another-user", "default was pinned")
 print("Saved UU port, live port isolation, login override, session isolation, copy command, persistence and reset OK")
 require(session.save(extra) && session.pending, "edit during connection")
-require(!session.confirmed.contains(extra.remote), "inactive route reported active")
+require(!session.confirmed.contains(extra.id), "inactive route reported active")
 require(!session.save(extra), "duplicate custom port")
 let reload = Session(config: config, options: options, store: store)
 require(reload.extra == [extra], "rule didn't persist")
@@ -95,16 +112,21 @@ require(!session.pending && session.confirmed.count == 3, "new rule wasn't appli
 for route in session.routes {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-    p.arguments = ["-w", "2", "127.0.0.1", String(route.remote)]
+    p.arguments = ["-w", "2", "127.0.0.1", String(route.listener)]
     let out = Pipe()
     p.standardOutput = out
     p.standardInput = FileHandle.nullDevice
     try p.run()
     p.waitUntilExit()
     let data = out.fileHandleForReading.readDataToEndOfFile()
-    require(String(decoding:data,as:UTF8.self) == String(route.local), "bad route")
+    require(String(decoding:data,as:UTF8.self) == String(route.target), "bad route")
 }
-print("Three independent forwards verified")
+print("Forward and reverse data flow verified")
+let localCollision = Session(config: Tunnel(port: ports[0], routes: [extra]), options: options)
+localCollision.toggle()
+waitFor(localCollision, .failed)
+require(localCollision.message.contains("MacO") && localCollision.message.contains(String(extra.listener)), localCollision.message)
+print("Local bind collision verified")
 let collision = Session(config: config, options: options)
 collision.toggle()
 waitFor(collision, .failed)
@@ -116,7 +138,11 @@ session.toggle()
 waitFor(session, .online)
 session.stop()
 waitFor(session, .idle)
-let changed = Route(name: "new", remote: extra.remote, local: routes[0].local)
+localCollision.toggle()
+waitFor(localCollision, .online)
+localCollision.stop()
+waitFor(localCollision, .idle)
+let changed = Route(name: "new", listener: extra.listener, target: routes[0].target)
 require(session.save(changed, replacing: extra), "edit target")
 require(!session.save(routes[1], replacing: changed), "edit conflicts with built-in")
 require(Session(config: config, store: store).extra == [changed], "edit did not persist")
@@ -133,7 +159,7 @@ func testPasswords() throws {
     testItem = item
     defer { try? item.forget() }
     let testTunnel = Tunnel(port: port, login: identity, routes: [
-        Route(name: "test", remote: Int(args[5])!, local: port)
+        Route(name: "test", listener: Int(args[5])!, target: port)
     ])
     let testSession = Session(config: testTunnel, options: [
         "-o", "UserKnownHostsFile=\(args[3])", "-o", "PreferredAuthentications=password"

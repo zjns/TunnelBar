@@ -4,6 +4,7 @@ struct RouteEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var session: Session
     let original: Route?
+    @State private var direction: Route.Direction
     @State private var name: String
     @State private var listener: String
     @State private var target: String
@@ -11,33 +12,38 @@ struct RouteEditor: View {
 
     init(session: Session, route: Route) {
         self.session = session
-        original = route.remote == 0 ? nil : route
+        original = route.listener == 0 ? nil : route
+        _direction = State(initialValue: route.direction)
         _name = State(initialValue: route.name)
-        _listener = State(initialValue: route.remote == 0 ? "" : String(route.remote))
-        _target = State(initialValue: route.local == 0 ? "" : String(route.local))
+        _listener = State(initialValue: route.listener == 0 ? "" : String(route.listener))
+        _target = State(initialValue: route.target == 0 ? "" : String(route.target))
     }
 
     private var candidate: Route {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return Route(name: label.isEmpty ? "TCP" : label,
-                     remote: Int(listener) ?? 0, local: Int(target) ?? 0)
+                     listener: Int(listener) ?? 0, target: Int(target) ?? 0, direction: direction)
     }
 
     var body: some View {
-        let issue = candidate.issue(in: session.routes, replacing: original)
+        let issue = candidate.issue(in: session.routes, replacing: original, uuPort: session.port)
         VStack(alignment: .leading, spacing: 14) {
             Text(original == nil ? "添加映射" : "编辑映射").font(.title3.bold())
+            Picker("转发方向", selection: $direction) {
+                Text("反向  MacH → MacO").tag(Route.Direction.reverse)
+                Text("正向  MacO → MacH").tag(Route.Direction.forward)
+            }.pickerStyle(.segmented).labelsHidden()
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Text("名称")
                     TextField("选填，默认 TCP", text: $name)
                 }
                 GridRow {
-                    Text("MacH 监听端口")
+                    Text("\(direction.source) 监听端口")
                     TextField("例如 18080", text: $listener)
                 }
                 GridRow {
-                    Text("MacO 目标端口")
+                    Text("\(direction.destination) 目标端口")
                     TextField("例如 8080", text: $target)
                 }
             }.textFieldStyle(.roundedBorder)
